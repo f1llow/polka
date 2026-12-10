@@ -18,6 +18,8 @@ try { storage = window.localStorage; } catch { storage = null; }
 let state = loadGame(storage);
 let storeId = state.stores[0].id;
 let journalPage = 0;
+let shiftDay;
+let playScene = false;
 let toastTimer;
 let filters = { stock: '', stockLevel: '', journal: '', type: '', period: 'all', journalStore: '' };
 const activeStore = () => state.stores.find(store => store.id === storeId) ?? state.stores[0];
@@ -47,21 +49,60 @@ function stats() {
 }
 
 function world(store) {
-  const activity = state.activity.findLast(entry => entry.storeId === store.id);
+  const sceneName = ['Районный ларёк', 'Районный магазин', 'Торговая сеть'][state.level];
+  const count = state.stores.length;
   return `<section class="world">
     <div class="world-copy">
-      <span class="stage"><i></i>${LEVELS[state.level].title}</span>
+      <div class="world-meta"><span class="stage"><i></i>${LEVELS[state.level].title}</span><span>${count === 1 ? '1 торговая точка' : '2 торговые точки'}</span></div>
       <h1>${store.name}</h1>
-      <p>${activity ? `В день ${activity.day} продали ${activity.served} ед. на ${rub(activity.revenue)}. Не хватило ${activity.missed} ед.` : 'Примите поставку, откройте смену и посмотрите, за чем придут покупатели.'}</p>
+      <p>Откройте смену, чтобы принять покупателей. После закрытия касса, остатки и прогноз спроса обновятся.</p>
       <div class="world-actions">${button('Открыть смену', 'simulate', 'primary', 'data-days="1"')}${button('Симуляция дней', 'batch', 'outline dark')}</div>
     </div>
-    <div class="scene level-${state.level}" aria-hidden="true">
-      <div class="sun"></div><div class="cloud cloud-a"></div><div class="cloud cloud-b"></div>
+    <figure class="scene level-${state.level} ${playScene ? 'scene-busy' : ''}" aria-hidden="true">
+      <div class="sun"></div><div class="cloud cloud-a"></div><div class="cloud cloud-b"></div><div class="birds"></div>
       <div class="city city-a"></div><div class="city city-b"></div><div class="city city-c"></div><div class="city city-d"></div>
       <div class="ground"></div><div class="tree tree-left"></div><div class="tree tree-right"></div>
-      <div class="shop"><div class="sign">ПОЛКА<span>.</span></div><div class="awning"></div><div class="facade"><div class="display"><span>☕</span><span>🥖</span><span>🍎</span></div><div class="door"></div></div><div class="shop-step"></div></div>
+      ${state.level === 2 ? '<div class="branch"><small>ПОЛКА</small><span></span><span></span></div>' : ''}
+      <div class="shop">
+        ${state.level > 0 ? '<div class="roof"><span></span><span></span><span></span></div>' : ''}
+        <div class="sign">ПОЛКА<span>.</span></div>
+        <div class="awning"></div>
+        <div class="facade"><div class="display"><span>☕</span><span>🥖</span><span>🍎</span></div><div class="door"></div>${state.level > 0 ? '<div class="display display-side"><span>🥛</span><span>🧃</span></div>' : ''}</div>
+        <div class="shop-step"></div>
+      </div>
+      <div class="street-light"><i></i></div><div class="pavement-sign"><span>₽</span></div>
       <div class="person person-a"><i></i><b></b></div><div class="person person-b"><i></i><b></b></div><div class="crate"></div>
-    </div>
+      <figcaption class="scene-caption"><span></span>${sceneName}</figcaption>
+    </figure>
+  </section>`;
+}
+
+function shiftDetail(entry) {
+  return `<span>День ${entry.day} <strong>${rub(entry.revenue)}</strong></span>
+    <span>Продано <strong>${entry.served} ед.</strong></span>
+    <span>Не хватило <strong class="${entry.missed ? 'missed' : ''}">${entry.missed} ед.</strong></span>`;
+}
+
+function shiftReport(store) {
+  const shifts = state.activity.filter(entry => entry.storeId === store.id).slice(-7);
+  const selected = shifts.find(entry => entry.day === shiftDay) ?? shifts.at(-1);
+  const peak = Math.max(1, ...shifts.map(entry => entry.revenue));
+  const header = `<div class="section-head"><div><h2>Итоги смен</h2><p>${store.name} · до 7 последних смен</p></div></div>`;
+  if (!selected) {
+    return `<section id="shift-report" class="panel shift-report">${header}
+      <div class="report-empty"><span class="report-empty-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <p>Здесь появится выручка после первой смены.</p></div>
+    </section>`;
+  }
+  const chart = shifts.map(entry => {
+    const height = Math.round(entry.revenue * 100 / peak);
+    return `<button type="button" class="chart-day" data-action="shift-day" data-day="${entry.day}" aria-pressed="${entry.day === selected.day}" aria-label="День ${entry.day}, выручка ${rub(entry.revenue)}">
+      <span class="chart-track" aria-hidden="true"><span style="--bar-height:${height}%"></span></span><span aria-hidden="true">${entry.day}</span>
+    </button>`;
+  }).join('');
+  return `<section id="shift-report" class="panel shift-report">${header}
+    <div class="chart" role="group" aria-label="Выручка за смену по дням">${chart}</div>
+    <div class="shift-detail" aria-live="polite" aria-atomic="true">${shiftDetail(selected)}</div>
   </section>`;
 }
 
@@ -98,7 +139,8 @@ function autoPanel() {
 }
 
 function overview() {
-  return `${world(activeStore())}${stats()}<div class="columns">${stockPanel(true)}${progress()}</div>`;
+  const store = activeStore();
+  return `${world(store)}${stats()}<div class="columns overview-columns"><div class="overview-stock">${stockPanel(true)}</div><div class="overview-shift">${shiftReport(store)}</div><div class="overview-progress">${progress()}</div></div>`;
 }
 
 function heading(kicker, title, copy, action = '') {
@@ -197,15 +239,27 @@ function run(days) {
   const before = state.ledger.length;
   simulate(state, days);
   const added = state.ledger.length - before;
+  shiftDay = undefined;
+  playScene = true;
   commit(days === 1 ? `Смена завершена. Операций: ${added}. Прогноз обновлён.` : `Завершено смен: ${days}. Новых операций: ${added}. Прогноз обновлён.`);
+  playScene = false;
 }
 
 document.addEventListener('click', event => {
   const actionButton = event.target.closest('[data-action]');
   if (!actionButton) return;
-  const { action, days } = actionButton.dataset;
+  const { action, days, day } = actionButton.dataset;
   if (action === 'close') dialog.close();
   else if (action === 'simulate') run(Number(days));
+  else if (action === 'shift-day') {
+    shiftDay = Number(day);
+    const store = activeStore();
+    const entry = state.activity.findLast(row => row.storeId === store.id && row.day === shiftDay);
+    for (const control of app.querySelectorAll('.chart-day')) {
+      control.setAttribute('aria-pressed', String(control === actionButton));
+    }
+    app.querySelector('.shift-detail').innerHTML = shiftDetail(entry);
+  }
   else if (action === 'expand') {
     const title = expand(state);
     commit(`Этап развития: ${title}.`);
@@ -268,6 +322,7 @@ app.addEventListener('change', event => { if (event.target.tagName === 'SELECT')
 document.querySelector('#top-end').addEventListener('change', event => {
   if (event.target.id !== 'store-select') return;
   storeId = event.target.value;
+  shiftDay = undefined;
   filters.stock = '';
   filters.stockLevel = '';
   render();
