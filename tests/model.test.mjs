@@ -1,8 +1,50 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ALPHA, GOODS, INITIAL_CASH, KEY, availableGoods, newGame, order, quoteDelivery, acceptDelivery, sell, withdraw, totals, simulate, expand, expansion, resetModel, forecast, loadGame, startShift, closeShift, serveBuyer, orderExpress, expressCost } from '../dist/model.mjs';
+import { ALPHA, GOODS, INITIAL_CASH, KEY, availableGoods, newGame, order, quoteDelivery, acceptDelivery, sell, sellCart, buyerCart, ringBuyer, withdraw, totals, simulate, expand, expansion, resetModel, forecast, loadGame, startShift, closeShift, serveBuyer, orderExpress, expressCost } from '../dist/model.mjs';
 
 const coffee = GOODS[0];
+
+test('ручной чек списывает только выбранные товары и проводится целиком', () => {
+  const state = newGame();
+  const store = state.stores[0];
+  const before = structuredClone(state);
+  assert.equal(typeof sellCart(state, store, { coffee: 1, bread: 17 }), 'string');
+  assert.deepEqual(state, before);
+  assert.equal(sellCart(state, store, { coffee: 2, bread: 1 }).length, 2);
+  assert.equal(store.stock.coffee, 16);
+  assert.equal(store.stock.bread, 15);
+  assert.equal(state.cash, before.cash + 345);
+});
+
+test('черновик покупателя переживает перезагрузку и не уменьшает запасы до чека', () => {
+  const state = newGame();
+  const store = state.stores[0];
+  const shift = startShift(state, store);
+  const index = shift.buyers.findIndex(buyer => buyer.items.some(item => item.goodId === coffee.id));
+  assert.equal(typeof ringBuyer(state, index), 'string');
+  shift.buyers[index].cart = { coffee: 2 };
+  const restored = loadGame({ getItem: () => JSON.stringify(state) });
+  assert.deepEqual(buyerCart(restored.stores[0], restored.shift.buyers[index]), { coffee: 2 });
+  assert.equal(restored.stores[0].stock.coffee, 18);
+  assert.equal(ringBuyer(restored, index).revenue, 280);
+  assert.equal(restored.stores[0].stock.coffee, 16);
+  assert.equal(restored.ledger.at(-1).goodId, 'coffee');
+  assert.equal(typeof ringBuyer(restored, index), 'string');
+});
+
+test('временное пополнение симуляции оплачивается и сохраняет настройки точки', () => {
+  const state = newGame();
+  const store = state.stores[0];
+  sell(state, store, coffee, store.stock.coffee);
+  const before = state.ledger.length;
+  assert.equal(store.rule.enabled, false);
+  const result = simulate(state, 7, { restock: true });
+  assert.ok(result.ordered > 0);
+  assert.ok(state.ledger.slice(before).some(row => row.goodId === 'coffee' && row.source === 'Автозаказ' && row.cash < 0));
+  assert.equal(store.rule.enabled, false);
+  assert.equal(state.lastBatch.ordered, result.ordered);
+  assert.equal(INITIAL_CASH + totals(state.ledger).delta, state.cash);
+});
 
 test('поставка нескольких товаров просчитывается заранее и проводится целиком', () => {
   const state = newGame();

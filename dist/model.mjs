@@ -100,6 +100,20 @@ export function sell(state, store, good, quantity, source = 'Вручную') {
   return record(state, store, 'sale', good, quantity, price, price * quantity, -quantity, source);
 }
 
+export function sellCart(state, store, cart) {
+  if (state.shift) return 'Во время смены проведите продажу по заказу покупателя.';
+  const catalog = new Map(availableGoods(state).map(good => [good.id, good]));
+  const lines = [];
+  for (const [id, quantity] of Object.entries(cart)) {
+    const good = catalog.get(id);
+    if (!good || !Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 9999) return 'Проверьте товары и количество.';
+    if (quantity > store.stock[id]) return `Не хватает товара: ${good.name}.`;
+    lines.push({ good, quantity });
+  }
+  if (!lines.length) return 'Добавьте товар в чек.';
+  return lines.map(({ good, quantity }) => sell(state, store, good, quantity));
+}
+
 export function withdraw(state, store, amount) {
   if (!Number.isSafeInteger(amount) || amount <= 0 || amount > state.cash) return 'Введите целую сумму в пределах остатка кассы.';
   return record(state, store, 'draw', null, 0, 0, -amount, 0, 'Вручную');
@@ -139,7 +153,7 @@ export function forecast(store, good) {
   return Math.round(store.model[good.id].value);
 }
 
-function prepareShift(state, store) {
+function prepareShift(state, store, restock = false) {
   const traffic = store.id === 'station' ? 5 : state.level > 0 ? 3 : 0;
   const groups = 4 + state.level;
   const buyers = Array.from({ length: groups }, (_, index) => ({
@@ -154,7 +168,7 @@ function prepareShift(state, store) {
   for (const [index, good] of availableGoods(state).entries()) {
     const rule = store.rule;
     const estimate = forecast(store, good);
-    if (rule.enabled && store.stock[good.id] <= rule.min) {
+    if ((restock || rule.enabled) && store.stock[good.id] <= rule.min) {
       const target = Math.max(rule.min, estimate) + rule.buffer;
       const quantity = target - store.stock[good.id];
       if (quantity > 0) {
@@ -182,13 +196,21 @@ export function startShift(state, store) {
   return state.shift;
 }
 
-function checkout(state, store, shift, index, skip) {
+export function buyerCart(store, buyer) {
+  return Object.fromEntries(buyer.items.flatMap(({ goodId, quantity }) => {
+    const draft = buyer.cart?.[goodId];
+    const selected = Number.isSafeInteger(draft) ? Math.min(draft, quantity, store.stock[goodId], 9999) : 0;
+    return selected > 0 ? [[goodId, selected]] : [];
+  }));
+}
+
+function checkout(state, store, shift, index, skip, cart) {
   const buyer = shift.buyers[index];
   if (buyer?.status !== 'waiting') return 'Этот заказ уже обработан.';
   const receipt = { label: buyer.label, sold: 0, missed: 0, revenue: 0, skipped: skip };
   for (const item of buyer.items) {
     const good = GOODS.find(entry => entry.id === item.goodId);
-    const quantity = skip ? 0 : Math.min(item.quantity, store.stock[good.id]);
+    const quantity = skip ? 0 : cart ? cart[good.id] ?? 0 : Math.min(item.quantity, store.stock[good.id]);
     if (quantity) {
       receipt.revenue += sell(state, store, good, quantity, 'Посетители').cash;
       shift.sales[good.id] += quantity;
@@ -201,6 +223,7 @@ function checkout(state, store, shift, index, skip) {
   shift.revenue += receipt.revenue;
   if (skip) shift.skipped += 1;
   buyer.status = skip ? 'skipped' : 'done';
+  delete buyer.cart;
   shift.last = receipt;
   return receipt;
 }
@@ -209,6 +232,16 @@ export function serveBuyer(state, index, skip = false) {
   if (!state.shift) return 'Откройте смену.';
   const store = state.stores.find(entry => entry.id === state.shift.storeId);
   return checkout(state, store, state.shift, index, skip);
+}
+
+export function ringBuyer(state, index) {
+  const shift = state.shift;
+  const buyer = shift?.buyers[index];
+  if (buyer?.status !== 'waiting') return 'Этот заказ уже обработан.';
+  const store = state.stores.find(entry => entry.id === shift.storeId);
+  const cart = buyerCart(store, buyer);
+  if (!Object.keys(cart).length) return 'Добавьте товар в чек.';
+  return checkout(state, store, shift, index, false, cart);
 }
 
 export function orderExpress(state, index, good) {
@@ -236,10 +269,11 @@ function finishShift(state, store, shift) {
   state.activity.push({ day, storeId, served, missed, revenue, auto, skipped, buyers: shift.buyers.length });
 }
 
-function simulateDay(state, store) {
-  const shift = prepareShift(state, store);
+function simulateDay(state, store, restock = false) {
+  const shift = prepareShift(state, store, restock);
   shift.buyers.forEach((_, index) => checkout(state, store, shift, index, false));
   finishShift(state, store, shift);
+  return shift;
 }
 
 export function closeShift(state) {
@@ -256,14 +290,27 @@ export function closeShift(state) {
   return shift;
 }
 
-export function simulate(state, days) {
+export function simulate(state, days, { restock = false } = {}) {
   if (state.shift) return 'Сначала закройте открытую смену.';
   if (!Number.isInteger(days) || days < 1 || days > 30) return;
+  const firstDay = state.day;
+  const report = { revenue: 0, served: 0, missed: 0, ordered: 0, rejected: 0 };
   for (let count = 0; count < days; count++) {
-    for (const store of state.stores) simulateDay(state, store);
+    for (const store of state.stores) {
+      const shift = simulateDay(state, store, restock);
+      report.revenue += shift.revenue;
+      report.served += shift.served;
+      report.missed += shift.missed;
+      for (const order of shift.auto) {
+        if (order.accepted) report.ordered += 1;
+        else report.rejected += 1;
+      }
+    }
     state.day += 1;
   }
   state.activity = state.activity.slice(-90);
+  state.lastBatch = { ...report, firstDay, lastDay: state.day - 1 };
+  return report;
 }
 
 export function loadGame(storage) {
