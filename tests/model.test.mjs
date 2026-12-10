@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ALPHA, GOODS, INITIAL_CASH, KEY, newGame, order, sell, withdraw, totals, simulate, expand, expansion, resetModel, forecast, loadGame } from '../dist/model.mjs';
+import { ALPHA, GOODS, INITIAL_CASH, KEY, availableGoods, newGame, order, sell, withdraw, totals, simulate, expand, expansion, resetModel, forecast, loadGame, startShift, closeShift, serveBuyer, orderExpress, expressCost } from '../dist/model.mjs';
 
 const coffee = GOODS[0];
 
@@ -104,4 +104,69 @@ test('сохранение и восстановление прогноза, п�
   assert.deepEqual(loadGame({ getItem: key => storage.get(key) }), s);
   assert.deepEqual(loadGame({ getItem: () => 'сломано' }), newGame());
   assert.deepEqual(loadGame(null), newGame());
+});
+
+test('ручная очередь, срочная поставка и закрытие дня дают сверяемые записи', () => {
+  const state = newGame();
+  const store = state.stores[0];
+  sell(state, store, coffee, store.stock.coffee);
+  const shift = startShift(state, store);
+  assert.equal(shift.buyers.length, 4);
+  assert.equal(typeof startShift(state, store), 'string');
+  assert.equal(typeof closeShift(state), 'string');
+  assert.equal(typeof simulate(state, 7), 'string');
+  assert.equal(typeof order(state, store, coffee, 1), 'string');
+  const index = shift.buyers.findIndex(buyer => buyer.items.some(item => item.goodId === coffee.id));
+  const requested = shift.buyers[index].items.find(item => item.goodId === coffee.id).quantity;
+  const initialCash = state.cash;
+  const delivery = orderExpress(state, index, coffee);
+  assert.equal(delivery.quantity, requested);
+  assert.equal(delivery.unit, expressCost(coffee));
+  assert.equal(delivery.cash, -requested * expressCost(coffee));
+  assert.equal(state.cash, initialCash + delivery.cash);
+  assert.equal(typeof orderExpress(state, index, coffee), 'string');
+  assert.ok(serveBuyer(state, index).revenue > 0);
+  assert.equal(typeof serveBuyer(state, index), 'string');
+  const waiting = shift.buyers.findIndex(buyer => buyer.status === 'waiting');
+  assert.ok(serveBuyer(state, waiting, true).missed > 0);
+  const restored = loadGame({ getItem: () => JSON.stringify(state) });
+  assert.deepEqual(restored.shift, shift);
+  assert.equal(restored.stores[0].model.coffee.count, 0);
+  restored.shift.buyers.forEach((buyer, i) => { if (buyer.status === 'waiting') serveBuyer(restored, i); });
+  const result = closeShift(restored);
+  assert.equal(restored.day, 2);
+  assert.equal(restored.shift, undefined);
+  assert.equal(restored.activity[0].skipped, 1);
+  assert.equal(result.served + result.missed, Object.values(result.requests).reduce((a,b) => a+b, 0));
+  assert.equal(restored.stores[0].model.coffee.count, 1);
+  assert.equal(INITIAL_CASH + totals(restored.ledger).delta, restored.cash);
+});
+
+test('расширение разблокирует ассортимент, старые сохранения получают недостающие поля', () => {
+  const state = newGame();
+  const store = state.stores[0];
+  const tea = GOODS.find(good => good.id === 'tea');
+  const initialIds = availableGoods(state).map(good => good.id);
+  assert.equal(initialIds.length, 5);
+  assert.equal(typeof order(state, store, tea, 1), 'string');
+  store.rule.enabled = true;
+  simulate(state, 7);
+  assert.equal(expand(state), 'Магазин');
+  assert.deepEqual(availableGoods(state).slice(5).map(good => good.id), ['tea', 'cookies']);
+  assert.equal(store.stock.tea, 0);
+  assert.equal(order(state, store, tea, 3).stockAfter, 3);
+  simulate(state, 7);
+  assert.equal(expand(state), 'Торговая сеть');
+  assert.deepEqual(availableGoods(state).slice(7).map(good => good.id), ['cheese', 'chocolate']);
+  const source = structuredClone(state);
+  for (const shop of source.stores) {
+    for (const maps of [shop.stock, shop.prices, shop.model]) {
+      for (const good of GOODS.filter(entry => entry.level)) delete maps[good.id];
+    }
+  }
+  const migrated = loadGame({ getItem: () => JSON.stringify(source) });
+  assert.equal(migrated.stores[1].stock.cheese, 0);
+  assert.equal(migrated.stores[0].prices.tea, tea.price);
+  assert.deepEqual(migrated.stores[0].model.tea, { value: tea.demand, count: 0 });
+  assert.deepEqual(migrated.ledger, source.ledger);
 });

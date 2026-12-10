@@ -1,4 +1,4 @@
-import { GOODS, LEVELS, TYPES, KEY, INITIAL_CASH, ALPHA, loadGame, order, sell, withdraw, totals, expansion, expand, resetModel, forecast, simulate } from './model.mjs';
+import { GOODS, LEVELS, TYPES, KEY, INITIAL_CASH, ALPHA, availableGoods, expressCost, startShift, serveBuyer, orderExpress, closeShift, loadGame, order, sell, withdraw, totals, expansion, expand, resetModel, forecast, simulate } from './model.mjs';
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -16,9 +16,10 @@ const button = (label, action, style = '', extra = '') => `<button type="button"
 let storage;
 try { storage = window.localStorage; } catch { storage = null; }
 let state = loadGame(storage);
-let storeId = state.stores[0].id;
+let storeId = state.shift?.storeId ?? state.stores[0].id;
 let journalPage = 0;
 let shiftDay;
+let buyerIndex;
 let playScene = false;
 let toastTimer;
 let filters = { stock: '', stockLevel: '', journal: '', type: '', period: 'all', journalStore: '' };
@@ -55,8 +56,8 @@ function world(store) {
     <div class="world-copy">
       <div class="world-meta"><span class="stage"><i></i>${LEVELS[state.level].title}</span><span>${count === 1 ? '1 торговая точка' : '2 торговые точки'}</span></div>
       <h1>${store.name}</h1>
-      <p>Откройте смену, чтобы принять покупателей. После закрытия касса, остатки и прогноз спроса обновятся.</p>
-      <div class="world-actions">${button('Открыть смену', 'simulate', 'primary', 'data-days="1"')}${button('Симуляция дней', 'batch', 'outline dark')}</div>
+      <p>${state.shift ? 'На кассе открыта смена. Обслужите покупателей в удобном порядке и закройте день.' : 'Обслужите очередь вручную или запустите несколько дней в автоматическом режиме.'}</p>
+      <div class="world-actions">${button(state.shift ? 'Вернуться к кассе' : 'Открыть смену', state.shift ? 'shift-focus' : 'shift-start', 'primary')}${button('Симуляция дней', 'batch', 'outline dark', state.shift ? 'disabled' : '')}</div>
     </div>
     <figure class="scene level-${state.level} ${playScene ? 'scene-busy' : ''}" aria-hidden="true">
       <div class="sun"></div><div class="cloud cloud-a"></div><div class="cloud cloud-b"></div><div class="birds"></div>
@@ -74,6 +75,49 @@ function world(store) {
       <div class="person person-a"><i></i><b></b></div><div class="person person-b"><i></i><b></b></div><div class="crate"></div>
       <figcaption class="scene-caption"><span></span>${sceneName}</figcaption>
     </figure>
+  </section>`;
+}
+
+function checkoutPanel(store) {
+  const shift = state.shift;
+  if (!shift) return '';
+  const waiting = shift.buyers.filter(buyer => buyer.status === 'waiting').length;
+  const selected = shift.buyers[buyerIndex]?.status === 'waiting' ? buyerIndex : shift.buyers.findIndex(buyer => buyer.status === 'waiting');
+  const buyer = shift.buyers[selected];
+  const autoAccepted = shift.auto.filter(order => order.accepted).length;
+  const queues = shift.buyers.map((entry, index) => {
+    const units = entry.items.reduce((sum, item) => sum + item.quantity, 0);
+    const detail = entry.status === 'waiting' ? `${units} ед. · ${entry.items.map(item => goodById(item.goodId).name).join(', ')}` : entry.status === 'done' ? 'Проведено' : 'Пропущен';
+    return `<button type="button" class="buyer-card" data-action="buyer" data-index="${index}" aria-pressed="${selected === index}" ${entry.status !== 'waiting' ? 'disabled' : ''}>
+      <span class="buyer-icon" aria-hidden="true">${entry.icon}</span><span><strong>${entry.label}</strong><small>${detail}</small></span></button>`;
+  }).join('');
+  const last = shift.last;
+  const receipt = last ? `<p class="receipt" role="status">${last.label} · ${last.skipped ? 'заказ пропущен' : `продано ${last.sold} ед. на ${rub(last.revenue)}`}${last.missed ? ` · спрос без продажи ${last.missed} ед.` : ''}</p>` : '';
+  const total = buyer?.items.reduce((sum, item) => sum + Math.min(item.quantity, store.stock[item.goodId]) * store.prices[item.goodId], 0);
+  return `<section class="checkout panel" id="checkout" aria-labelledby="checkout-title">
+    <div class="checkout-head"><div><p>День ${shift.day} · ${store.name}</p><h2 id="checkout-title" tabindex="-1">Касса открыта</h2></div>
+      <span class="pill on">Обработано ${shift.buyers.length - waiting} из ${shift.buyers.length}</span></div>
+    ${shift.auto.length ? `<p class="checkout-auto">Автозаказ утром: принято ${autoAccepted}, пропущено ${shift.auto.length - autoAccepted}.</p>` : ''}
+    <div class="checkout-grid">
+      <div class="buyer-list" aria-label="Очередь покупателей">${queues}</div>
+      <div class="basket">
+        ${buyer ? `<h3>Заказ · ${buyer.label}</h3>
+          <div class="basket-lines">${buyer.items.map(item => {
+            const good = goodById(item.goodId);
+            const stock = store.stock[good.id];
+            const short = Math.max(0, item.quantity - stock);
+            const cost = short * expressCost(good);
+            return `<div class="basket-line"><div class="basket-product"><span class="product-icon ${good.color}" aria-hidden="true">${good.icon}</span><div><strong>${good.name}</strong><small>${rub(store.prices[good.id])} за ед.</small></div></div>
+            <div class="basket-stock"><span>Нужно <b>${item.quantity}</b></span><span>В наличии <b>${stock}</b></span></div>
+            ${short ? `<div class="basket-short"><span>Не хватает ${short} ед.</span>${button(`Довезти за ${rub(cost)}`, 'express', 'outline', `data-good="${good.id}" data-index="${selected}" aria-label="Срочно довезти: ${good.name}, ${rub(cost)}"` + (cost > state.cash ? ' disabled' : ''))}${cost > state.cash ? '<small>В кассе не хватает денег.</small>' : ''}</div>` : ''}</div>`;
+          }).join('')}</div>
+          ${buyer.items.some(item => item.quantity > store.stock[item.goodId]) ? '<p class="express-copy">Срочная поставка приходит сразу и стоит на 25% дороже обычной с округлением вверх.</p>' : ''}
+          <div class="basket-actions">${button(`Обслужить · ${rub(total)}`, 'serve', 'primary', `data-index="${selected}"`)}${button('Пропустить заказ', 'skip', 'outline', `data-index="${selected}"`)}</div>` :
+          `<h3>Очередь закрыта</h3><p class="checkout-summary">Выручка ${rub(shift.revenue)} · продано ${shift.served} ед. · пропущено заказов ${shift.skipped}.${state.stores.length > 1 ? ' Остальные точки проведут этот день автоматически.' : ''}</p>
+          <div class="basket-actions">${button('Закрыть смену', 'shift-close', 'primary')}</div>`}
+          ${receipt}
+      </div>
+    </div>
   </section>`;
 }
 
@@ -117,7 +161,7 @@ function progress() {
 
 function stockTable() {
   const store = activeStore();
-  const goods = GOODS.filter(good => good.name.toLowerCase().includes(filters.stock.toLowerCase()) &&
+  const goods = availableGoods(state).filter(good => good.name.toLowerCase().includes(filters.stock.toLowerCase()) &&
     (!filters.stockLevel || (filters.stockLevel === 'low' ? store.stock[good.id] <= store.rule.min : store.stock[good.id] > store.rule.min)));
   return `<div class="table-wrap"><table><thead><tr><th>Товар</th><th>Остаток</th><th>Цена закупки</th><th>Цена продажи</th></tr></thead><tbody>${goods.map(good => {
     const quantity = store.stock[good.id];
@@ -128,7 +172,7 @@ function stockTable() {
 function stockPanel(short = false) {
   return `<section class="panel"><div class="section-head"><div><h2>${short ? 'Товары на полке' : 'Остатки и цены'}</h2><p>${activeStore().name} · ${fmt.format(Object.values(activeStore().stock).reduce((a,b) => a+b, 0))} ед. в наличии</p></div>${short ? '<a href="#stock" class="btn outline">К складу</a>' : ''}</div>
     ${short ? '' : `<div class="filters"><label>Поиск товара<input type="search" data-filter="stock" placeholder="Например, кофе"></label><label>Остаток<select data-filter="stockLevel"><option value="">Любой</option><option value="low">На пороге или ниже</option><option value="enough">Выше порога</option></select></label></div>`}
-    <div id="stock-table">${stockTable()}</div><div class="panel-actions">${button('Принять поставку', 'buy', 'primary')}${button('Провести продажу', 'sale', 'outline')}</div></section>`;
+    <div id="stock-table">${stockTable()}</div><div class="panel-actions">${state.shift ? '<a href="#overview" class="btn outline">К открытой смене</a>' : button('Принять поставку', 'buy', 'primary') + button('Провести продажу', 'sale', 'outline')}</div></section>`;
 }
 
 function autoPanel() {
@@ -140,7 +184,7 @@ function autoPanel() {
 
 function overview() {
   const store = activeStore();
-  return `${world(store)}${stats()}<div class="columns overview-columns"><div class="overview-stock">${stockPanel(true)}</div><div class="overview-shift">${shiftReport(store)}</div><div class="overview-progress">${progress()}</div></div>`;
+  return `${world(store)}${checkoutPanel(store)}${stats()}<div class="columns overview-columns"><div class="overview-stock">${stockPanel(true)}</div><div class="overview-shift">${shiftReport(store)}</div><div class="overview-progress">${progress()}</div></div>`;
 }
 
 function heading(kicker, title, copy, action = '') {
@@ -180,10 +224,11 @@ function journal() {
 
 function analytics() {
   const store = activeStore();
-  const recentOrders = state.activity.filter(row => row.storeId === store.id).flatMap(row => row.auto.map(auto => ({ day: row.day, ...auto }))).reverse().slice(0,8);
+  const shifts = state.shift ? [...state.activity, state.shift] : state.activity;
+  const recentOrders = shifts.filter(row => row.storeId === store.id).flatMap(row => row.auto.map(auto => ({ day: row.day, ...auto }))).reverse().slice(0,8);
   return `${heading(store.name, 'Аналитика спроса', 'Прогноз обновляется после смены и задаёт объём будущих автозаказов.', button('Сбросить прогноз', 'reset', 'outline'))}
   <section class="panel forecast"><div class="section-head"><div><h2>Сколько товара спросят за день</h2><p>Факт спроса = продажи посетителям + запросы, которые склад не покрыл.</p></div><span class="pill on">Вес нового дня ${Math.round(ALPHA*100)}%</span></div>
-    <div class="forecast-grid">${GOODS.map(good => {
+    <div class="forecast-grid">${availableGoods(state).map(good => {
       const { count } = store.model[good.id];
       return `<article><span class="product-icon ${good.color}" aria-hidden="true">${good.icon}</span><h3>${good.name}</h3><strong>${forecast(store,good)} <small>ед.</small></strong><span>Старт ${good.demand} · наблюдений ${count}</span></article>`;
     }).join('')}</div>
@@ -197,7 +242,7 @@ function render() {
   document.querySelector('#nav').innerHTML = Object.entries(tabs).map(([id,title]) =>
     `<a href="#${id}" ${id === view ? 'aria-current="page"' : ''}>${title}</a>`).join('');
   document.querySelector('#top-end').innerHTML = `<span class="day">День ${state.day}</span>${state.stores.length > 1 ?
-    `<select id="store-select" aria-label="Торговая точка">${state.stores.map(store => `<option value="${store.id}" ${store.id === storeId ? 'selected' : ''}>${store.name}</option>`).join('')}</select>` : ''}`;
+    `<select id="store-select" aria-label="Торговая точка" ${state.shift ? 'disabled title="Закройте смену, чтобы сменить точку"' : ''}>${state.stores.map(store => `<option value="${store.id}" ${store.id === storeId ? 'selected' : ''}>${store.name}</option>`).join('')}</select>` : ''}`;
   if (view === 'overview') app.innerHTML = overview();
   if (view === 'stock') app.innerHTML = `${heading(activeStore().name, 'Склад', 'Управляйте поставками, продажами и пополнением товаров.')}${stats()}<div class="columns">${stockPanel()}${autoPanel()}</div>`;
   if (view === 'journal') app.innerHTML = journal();
@@ -216,7 +261,7 @@ function openModal(action) {
     const buy = action === 'buy';
     title = buy ? 'Принять поставку' : 'Провести продажу';
     copy = buy ? 'Оплата списывается сразу. При нехватке денег поставка отклоняется целиком.' : 'Продажа доступна в пределах текущего остатка.';
-    fields = `<label>Товар<select name="good">${GOODS.map(good => `<option value="${good.id}">${good.name} · ${rub(buy ? good.cost : store.prices[good.id])} · остаток ${store.stock[good.id]}</option>`).join('')}</select></label>${modalField('Количество, ед.','quantity',1,9999)}`;
+    fields = `<label>Товар<select name="good">${availableGoods(state).map(good => `<option value="${good.id}">${good.name} · ${rub(buy ? good.cost : store.prices[good.id])} · остаток ${store.stock[good.id]}</option>`).join('')}</select></label>${modalField('Количество, ед.','quantity',1,9999)}`;
     submit = buy ? 'Принять' : 'Продать';
   } else if (action === 'draw') {
     title = 'Забрать из кассы'; copy = `Сейчас в кассе ${rub(state.cash)}. Вывод отобразится отдельной операцией.`;
@@ -237,7 +282,8 @@ function openModal(action) {
 
 function run(days) {
   const before = state.ledger.length;
-  simulate(state, days);
+  const error = simulate(state, days);
+  if (typeof error === 'string') { notify(error); return; }
   const added = state.ledger.length - before;
   shiftDay = undefined;
   playScene = true;
@@ -245,12 +291,47 @@ function run(days) {
   playScene = false;
 }
 
+function focusCheckout() {
+  const title = document.querySelector('#checkout-title');
+  title?.focus({ preventScroll: true });
+  document.querySelector('#checkout')?.scrollIntoView({ block: 'start' });
+}
+
 document.addEventListener('click', event => {
   const actionButton = event.target.closest('[data-action]');
   if (!actionButton) return;
-  const { action, days, day } = actionButton.dataset;
+  const { action, day, index, good } = actionButton.dataset;
   if (action === 'close') dialog.close();
-  else if (action === 'simulate') run(Number(days));
+  else if (action === 'shift-focus') focusCheckout();
+  else if (action === 'shift-start') {
+    const result = startShift(state, activeStore());
+    if (typeof result === 'string') { notify(result); return; }
+    buyerIndex = undefined;
+    playScene = true;
+    commit('Смена открыта. Выберите первый заказ.');
+    playScene = false;
+    focusCheckout();
+  } else if (action === 'buyer') {
+    buyerIndex = Number(index);
+    document.querySelector('#checkout').outerHTML = checkoutPanel(activeStore());
+    document.querySelector(`.buyer-card[data-index="${buyerIndex}"]`)?.focus({ preventScroll: true });
+  } else if (action === 'serve' || action === 'skip') {
+    const receipt = serveBuyer(state, Number(index), action === 'skip');
+    if (typeof receipt === 'string') { notify(receipt); return; }
+    commit(receipt.skipped ? 'Заказ пропущен.' : `Продано ${receipt.sold} ед. · ${rub(receipt.revenue)}.`);
+    document.querySelector('.buyer-card[aria-pressed="true"], [data-action="shift-close"]')?.focus({ preventScroll: true });
+  } else if (action === 'express') {
+    const result = orderExpress(state, Number(index), goodById(good));
+    if (typeof result === 'string') { notify(result); return; }
+    commit(`Срочная поставка: +${result.quantity} ед. · ${cashDelta(result.cash)}.`);
+    document.querySelector('[data-action="serve"]')?.focus({ preventScroll: true });
+  } else if (action === 'shift-close') {
+    const result = closeShift(state);
+    if (typeof result === 'string') { notify(result); return; }
+    shiftDay = undefined;
+    commit(`Смена закрыта. Выручка ${rub(result.revenue)}. Прогноз обновлён.`);
+    document.querySelector('#shift-report')?.scrollIntoView({ block: 'center' });
+  }
   else if (action === 'shift-day') {
     shiftDay = Number(day);
     const store = activeStore();
@@ -335,6 +416,7 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('storage', event => {
   if (event.key !== KEY && event.key !== null) return;
   state = loadGame(storage);
+  if (state.shift) storeId = state.shift.storeId;
   journalPage = 0;
   render();
 });
