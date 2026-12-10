@@ -1,4 +1,4 @@
-import { GOODS, LEVELS, TYPES, KEY, INITIAL_CASH, ALPHA, availableGoods, expressCost, startShift, serveBuyer, orderExpress, closeShift, loadGame, order, sell, withdraw, totals, expansion, expand, resetModel, forecast, simulate } from './model.mjs';
+import { GOODS, LEVELS, TYPES, KEY, INITIAL_CASH, ALPHA, availableGoods, expressCost, startShift, serveBuyer, orderExpress, closeShift, loadGame, quoteDelivery, acceptDelivery, sell, withdraw, totals, expansion, expand, resetModel, forecast, simulate } from './model.mjs';
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -57,7 +57,7 @@ function world(store) {
       <div class="world-meta"><span class="stage"><i></i>${LEVELS[state.level].title}</span><span>${count === 1 ? '1 торговая точка' : '2 торговые точки'}</span></div>
       <h1>${store.name}</h1>
       <p>${state.shift ? 'На кассе открыта смена. Обслужите покупателей в удобном порядке и закройте день.' : 'Обслужите очередь вручную или запустите несколько дней в автоматическом режиме.'}</p>
-      <div class="world-actions">${button(state.shift ? 'Вернуться к кассе' : 'Открыть смену', state.shift ? 'shift-focus' : 'shift-start', 'primary')}${button('Симуляция дней', 'batch', 'outline dark', state.shift ? 'disabled' : '')}</div>
+      <div class="world-actions">${button(state.shift ? 'Вернуться к кассе' : 'Открыть смену', state.shift ? 'shift-focus' : 'shift-start', 'primary')}${state.shift ? '' : button('Принять поставку', 'buy', 'outline dark')}${button('Симуляция дней', 'batch', 'outline dark', state.shift ? 'disabled' : '')}</div>
     </div>
     <figure class="scene level-${state.level} ${playScene ? 'scene-busy' : ''}" aria-hidden="true">
       <div class="sun"></div><div class="cloud cloud-a"></div><div class="cloud cloud-b"></div><div class="birds"></div>
@@ -170,9 +170,11 @@ function stockTable() {
 }
 
 function stockPanel(short = false) {
-  return `<section class="panel"><div class="section-head"><div><h2>${short ? 'Товары на полке' : 'Остатки и цены'}</h2><p>${activeStore().name} · ${fmt.format(Object.values(activeStore().stock).reduce((a,b) => a+b, 0))} ед. в наличии</p></div>${short ? '<a href="#stock" class="btn outline">К складу</a>' : ''}</div>
+  const headerAction = short ? '<a href="#stock" class="btn outline">К складу</a>' :
+    state.shift ? '<a href="#overview" class="btn outline">К открытой смене</a>' : button('Принять поставку', 'buy', 'primary');
+  return `<section class="panel"><div class="section-head"><div><h2>${short ? 'Товары на полке' : 'Остатки и цены'}</h2><p>${activeStore().name} · ${fmt.format(Object.values(activeStore().stock).reduce((a,b) => a+b, 0))} ед. в наличии</p></div>${headerAction}</div>
     ${short ? '' : `<div class="filters"><label>Поиск товара<input type="search" data-filter="stock" placeholder="Например, кофе"></label><label>Остаток<select data-filter="stockLevel"><option value="">Любой</option><option value="low">На пороге или ниже</option><option value="enough">Выше порога</option></select></label></div>`}
-    <div id="stock-table">${stockTable()}</div><div class="panel-actions">${state.shift ? '<a href="#overview" class="btn outline">К открытой смене</a>' : button('Принять поставку', 'buy', 'primary') + button('Провести продажу', 'sale', 'outline')}</div></section>`;
+    <div id="stock-table">${stockTable()}</div>${state.shift ? '' : `<div class="panel-actions">${button('Провести продажу', 'sale', 'outline')}</div>`}</section>`;
 }
 
 function autoPanel() {
@@ -253,16 +255,56 @@ function render() {
 const modalField = (label, name, value, max, min = 1) =>
   `<label>${label}<input type="number" name="${name}" value="${value}" min="${min}" max="${max}" step="1" required></label>`;
 
+function deliveryQuantities(form) {
+  return Object.fromEntries([...new FormData(form)].map(([id, value]) => [id, Number(value)]));
+}
+
+function updateDelivery(form) {
+  const quote = quoteDelivery(state, deliveryQuantities(form));
+  const invalid = typeof quote === 'string';
+  const total = invalid ? 0 : quote.total;
+  const remaining = state.cash - total;
+  form.querySelector('#delivery-total').textContent = invalid ? '—' : rub(total);
+  form.querySelector('#delivery-balance').textContent = invalid ? '—' : rub(remaining);
+  form.querySelector('#modal-error').textContent = invalid ? quote :
+    remaining < 0 ? `Не хватает ${rub(-remaining)}. Уменьшите количество товаров.` : '';
+  form.querySelector('button[type="submit"]').disabled = invalid || remaining < 0 || total === 0;
+}
+
+function openDelivery() {
+  const store = activeStore();
+  dialog.classList.add('delivery-dialog');
+  dialog.innerHTML = `<form data-modal="delivery">
+    <div><h2 id="modal-title">Принять поставку</h2><p>${store.name} · в кассе ${rub(state.cash)}</p></div>
+    <div class="delivery-catalog">${availableGoods(state).map((good, index) =>
+      `<div class="delivery-row">
+        <div class="delivery-product"><span class="product-icon ${good.color}" aria-hidden="true">${good.icon}</span>
+          <div><strong>${good.name}</strong><small>${rub(good.cost)} за ед. · остаток ${store.stock[good.id]}</small></div></div>
+        <div class="delivery-stepper" role="group" aria-label="Количество: ${good.name}">
+          ${button('−', 'delivery-step', 'outline', `data-good="${good.id}" data-add="-1" aria-label="Уменьшить количество: ${good.name}"`)}
+          <input type="number" inputmode="numeric" name="${good.id}" value="0" min="0" max="9999" step="1" aria-label="${good.name}, количество" ${index === 0 ? 'autofocus' : ''}>
+          ${button('+', 'delivery-step', 'outline', `data-good="${good.id}" data-add="1" aria-label="Увеличить количество: ${good.name}"`)}
+        </div>
+      </div>`).join('')}</div>
+    <div class="delivery-summary" aria-live="polite">
+      <div><span>К оплате</span><strong id="delivery-total">0 ₽</strong></div><div><span>Останется в кассе</span><strong id="delivery-balance">${rub(state.cash)}</strong></div>
+      <p id="modal-error" class="error"></p>
+    </div>
+    <div class="modal-actions">${button('Отмена', 'close', 'outline')}<button class="btn primary" type="submit" disabled>Принять поставку</button></div>
+  </form>`;
+  dialog.showModal();
+}
+
 function openModal(action) {
   const store = activeStore();
   const rule = store.rule;
+  dialog.classList.remove('delivery-dialog');
   let title, copy, fields, submit;
-  if (action === 'buy' || action === 'sale') {
-    const buy = action === 'buy';
-    title = buy ? 'Принять поставку' : 'Провести продажу';
-    copy = buy ? 'Оплата списывается сразу. При нехватке денег поставка отклоняется целиком.' : 'Продажа доступна в пределах текущего остатка.';
-    fields = `<label>Товар<select name="good">${availableGoods(state).map(good => `<option value="${good.id}">${good.name} · ${rub(buy ? good.cost : store.prices[good.id])} · остаток ${store.stock[good.id]}</option>`).join('')}</select></label>${modalField('Количество, ед.','quantity',1,9999)}`;
-    submit = buy ? 'Принять' : 'Продать';
+  if (action === 'sale') {
+    title = 'Провести продажу';
+    copy = 'Продажа доступна в пределах текущего остатка.';
+    fields = `<label>Товар<select name="good">${availableGoods(state).map(good => `<option value="${good.id}">${good.name} · ${rub(store.prices[good.id])} · остаток ${store.stock[good.id]}</option>`).join('')}</select></label>${modalField('Количество, ед.','quantity',1,9999)}`;
+    submit = 'Продать';
   } else if (action === 'draw') {
     title = 'Забрать из кассы'; copy = `Сейчас в кассе ${rub(state.cash)}. Вывод отобразится отдельной операцией.`;
     fields = modalField('Сумма, ₽','amount','',state.cash); submit = 'Забрать';
@@ -302,6 +344,13 @@ document.addEventListener('click', event => {
   if (!actionButton) return;
   const { action, day, index, good } = actionButton.dataset;
   if (action === 'close') dialog.close();
+  else if (action === 'buy') openDelivery();
+  else if (action === 'delivery-step') {
+    const form = actionButton.form;
+    const field = form.elements.namedItem(good);
+    field.value = Math.max(0, Math.min(9999, Number(field.value) + Number(actionButton.dataset.add)));
+    updateDelivery(form);
+  }
   else if (action === 'shift-focus') focusCheckout();
   else if (action === 'shift-start') {
     const result = startShift(state, activeStore());
@@ -356,6 +405,19 @@ dialog.addEventListener('submit', event => {
   const data = new FormData(event.target);
   const action = event.target.dataset.modal;
   const store = activeStore();
+  if (action === 'delivery') {
+    const result = acceptDelivery(state, store, deliveryQuantities(event.target));
+    if (typeof result === 'string') {
+      dialog.querySelector('#modal-error').textContent = result;
+      return;
+    }
+    const units = result.reduce((sum, row) => sum + row.quantity, 0);
+    const cost = -result.reduce((sum, row) => sum + row.cash, 0);
+    dialog.close();
+    commit(`Поставка принята: ${units} ед. · списано ${rub(cost)}.`);
+    app.querySelector('[data-action="buy"]')?.focus({ preventScroll: true });
+    return;
+  }
   if (action === 'batch') {
     dialog.close();
     run(Number(data.get('days')));
@@ -376,7 +438,6 @@ dialog.addEventListener('submit', event => {
   const good = goodById(data.get('good'));
   const quantity = Number(data.get('quantity'));
   let result;
-  if (action === 'buy') result = order(state, store, good, quantity);
   if (action === 'sale') result = sell(state, store, good, quantity);
   if (action === 'draw') result = withdraw(state, store, Number(data.get('amount')));
   if (typeof result === 'string') {
@@ -385,6 +446,10 @@ dialog.addEventListener('submit', event => {
   }
   dialog.close();
   commit(`${TYPES[result.type]}. Касса ${cashDelta(result.cash)}${good ? `, остаток ${sign(result.stockDelta)}${result.stockDelta} ед.` : ''}.`);
+});
+
+dialog.addEventListener('input', event => {
+  if (event.target.form?.dataset.modal === 'delivery') updateDelivery(event.target.form);
 });
 
 function applyFilters(event) {

@@ -1,8 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ALPHA, GOODS, INITIAL_CASH, KEY, availableGoods, newGame, order, sell, withdraw, totals, simulate, expand, expansion, resetModel, forecast, loadGame, startShift, closeShift, serveBuyer, orderExpress, expressCost } from '../dist/model.mjs';
+import { ALPHA, GOODS, INITIAL_CASH, KEY, availableGoods, newGame, order, quoteDelivery, acceptDelivery, sell, withdraw, totals, simulate, expand, expansion, resetModel, forecast, loadGame, startShift, closeShift, serveBuyer, orderExpress, expressCost } from '../dist/model.mjs';
 
 const coffee = GOODS[0];
+
+test('поставка нескольких товаров просчитывается заранее и проводится целиком', () => {
+  const state = newGame();
+  const store = state.stores[0];
+  const before = structuredClone(state);
+  assert.equal(quoteDelivery(state, { coffee: 5, bread: 2 }).total, 381);
+  assert.equal(typeof acceptDelivery(state, store, { coffee: 1, bread: 9999 }), 'string');
+  assert.equal(typeof acceptDelivery(state, store, { coffee: 1, bread: 1.5 }), 'string');
+  assert.equal(typeof acceptDelivery(state, store, { coffee: 1, tea: 1 }), 'string');
+  assert.deepEqual(state, before);
+  const receipt = acceptDelivery(state, store, { coffee: 5, bread: 2 });
+  assert.equal(receipt.length, 2);
+  assert.equal(state.cash, before.cash - 381);
+  assert.equal(store.stock.coffee, 23);
+  assert.equal(store.stock.bread, 18);
+  assert.equal(INITIAL_CASH + totals(state.ledger).delta, state.cash);
+});
 
 test('поставка, продажа, вывод и сверка до рубля', () => {
   const s = newGame();

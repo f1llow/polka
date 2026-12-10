@@ -64,6 +64,33 @@ export function order(state, store, good, quantity, source = 'Вручную') {
   return record(state, store, 'buy', good, quantity, unit, -unit * quantity, quantity, source);
 }
 
+export function quoteDelivery(state, quantities) {
+  const catalog = new Map(availableGoods(state).map(good => [good.id, good]));
+  const lines = [];
+  let total = 0;
+  for (const [id, quantity] of Object.entries(quantities)) {
+    const good = catalog.get(id);
+    if (!good) return 'Один из товаров пока недоступен.';
+    if (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > 9999) {
+      return 'Укажите целое количество от 0 до 9 999 для каждого товара.';
+    }
+    if (quantity > 0) {
+      lines.push({ good, quantity });
+      total += good.cost * quantity;
+    }
+  }
+  return { lines, total };
+}
+
+export function acceptDelivery(state, store, quantities) {
+  if (state.shift) return 'Обычные поставки доступны между сменами.';
+  const quote = quoteDelivery(state, quantities);
+  if (typeof quote === 'string') return quote;
+  if (!quote.lines.length) return 'Добавьте хотя бы один товар.';
+  if (quote.total > state.cash) return 'В кассе недостаточно денег. Поставка целиком отклонена.';
+  return quote.lines.map(({ good, quantity }) => order(state, store, good, quantity));
+}
+
 export function sell(state, store, good, quantity, source = 'Вручную') {
   if (state.shift && source === 'Вручную') return 'Во время смены продажи проводятся на кассе по заказам покупателей.';
   if ((good.level ?? 0) > state.level) return 'Этот товар откроется после расширения.';
