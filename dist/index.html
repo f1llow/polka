@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Полка — симулятор магазина с адаптивным прогнозом спроса.">
+  <meta name="theme-color" content="#f5f5ee">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <title>Полка — симулятор магазина</title>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="#overview" aria-label="Полка, главная"><span class="brand-icon" aria-hidden="true">▦</span> полка<span class="brand-dot">.</span></a>
+      <nav aria-label="Разделы игры" id="nav"></nav>
+      <div class="top-end" id="top-end"></div>
+    </div>
+  </header>
+  <main id="app"></main>
+  <div id="status" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="dialog" aria-labelledby="modal-title"></dialog>
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>
